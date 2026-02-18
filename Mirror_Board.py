@@ -1118,7 +1118,8 @@ def main():
         cv2.imshow(config.WINDOW_NAME, output)
 
         # -- Keys --
-        key = cv2.waitKey(1) & 0xFF
+        raw_key = cv2.waitKey(1)
+        key = raw_key & 0xFF
 
         if key == ord("q") or key == 27:            # Q / Esc
             break
@@ -1183,7 +1184,9 @@ def main():
             canvas.redo()
 
         # Delete key -- remove top document
-        elif key == 255 or key == 8:                # Delete / Backspace
+        # raw_key is used because Delete is an extended key;
+        # key == 255 was wrong (matches "no key pressed": -1 & 0xFF).
+        elif raw_key == 3014656 or raw_key == 2949120 or key == 8:
             if doc_mgr.remove_top():
                 flash("Document removed")
 
