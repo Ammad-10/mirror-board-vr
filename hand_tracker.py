@@ -1,5 +1,5 @@
 """
-Mirror Board VR — Hand Tracker  (Gesture Recognizer Edition)
+Mirror Board VR — Hand Tracker  (Apple Vision Pro Edition)
 ==============================================================
 Uses **MediaPipe Gesture Recognizer** — a whole-hand ML model that:
 
@@ -10,13 +10,15 @@ Uses **MediaPipe Gesture Recognizer** — a whole-hand ML model that:
        Closed_Fist · Open_Palm · Pointing_Up · Victory
        Thumb_Up · Thumb_Down · ILoveYou · None
 
-This is fundamentally different from the old Hand Landmarker approach
-which only gave landmarks and required brittle manual finger-up rules.
-Now the ML model analyzes the *entire hand shape* before deciding.
-
-On top of the ML gesture, we still compute fine-grained distances
-(pinch, marker-hold, thumb-middle) for gestures the built-in model
-doesn't cover (DRAW, SELECT, PLACE).
+Apple Vision Pro-inspired upgrades
+──────────────────────────────────
+  * Velocity-adaptive One Euro Filter (slow = ultra-smooth, fast = responsive)
+  * 3D-aware pinch detection using z-axis depth data
+  * Pinch state machine: OPEN → CONTACTING → PINCHED → RELEASING
+  * Tap gesture detection: quick pinch-release within N frames
+  * Hand stability scoring: measure jitter for confidence weighting
+  * Continuous finger curl analysis (0..1 per finger)
+  * Palm rejection: ignore gestures when palm faces away
 
 Architecture
 ────────────
@@ -28,7 +30,11 @@ Architecture
        ▼                   confidence score
   21 landmarks (raw)
        │
-       ├──→  One Euro Filter  ──→  smooth pixel coords  (drawing)
+       ├──→  Velocity-Adaptive One Euro Filter  ──→  smooth pixel coords
+       │
+       ├──→  Pinch State Machine  ──→  tap / hold / drag events
+       │
+       ├──→  Stability Scorer     ──→  jitter-weighted confidence
        │
        └──→  raw pixel coords + distances  (gesture classification)
 """
@@ -57,6 +63,18 @@ import config
 _MODEL_PATH = os.path.join(
     os.path.dirname(__file__), "assets", "gesture_recognizer.task"
 )
+
+
+# ============================================================
+# Pinch State Machine  (Apple Vision Pro style)
+# ============================================================
+
+class PinchPhase:
+    """Tracks the phase of thumb-index pinch like Apple Vision Pro."""
+    OPEN       = "open"        # fingers apart
+    CONTACTING = "contacting"  # fingers approaching (within hysteresis band)
+    PINCHED    = "pinched"     # fingers touching / very close
+    RELEASING  = "releasing"   # fingers moving apart (within hysteresis band)
 
 
 # ============================================================
@@ -130,13 +148,13 @@ class OneEuroFilter:
 class HandTracker:
     """Detects a single hand via ML Gesture Recognizer.
 
-    Exposes:
-      * ml_gesture      — whole-hand ML classification string
-      * ml_confidence   — confidence score [0..1]
-      * pixel_lms       — 21 filtered (smooth) pixel landmarks
-      * raw_pixel_lms   — 21 raw pixel landmarks
-      * fingers_up()    — rule-based finger state (fallback)
-      * Various distance / midpoint helpers
+    Apple Vision Pro-inspired features:
+      * ml_gesture / ml_confidence — whole-hand ML classification
+      * Velocity-adaptive One Euro Filter (smooth when slow, responsive when fast)
+      * 3D-aware pinch detection with state machine (tap vs hold vs drag)
+      * Hand stability scoring for jitter-weighted confidence
+      * Continuous finger curl analysis (0..1 per finger)
+      * Palm rejection
     """
 
     TIP_IDS = [4, 8, 12, 16, 20]
@@ -174,6 +192,22 @@ class HandTracker:
         self._velocity: tuple[float, float] = (0.0, 0.0)
         self._speed: float = 0.0
 
+        # ── Pinch state machine (Apple-style) ──
+        self._pinch_phase: str = PinchPhase.OPEN
+        self._pinch_frames: int = 0          # frames in current pinch
+        self._pinch_start_pos: tuple[int, int] | None = None  # position when pinch began
+        self._pinch_movement: float = 0.0    # total px moved during pinch
+        self._tap_detected: bool = False     # True for ONE frame after tap
+        self._tap_cooldown: int = 0
+        self._pinch_3d_dist: float = float("inf")  # 3D-aware distance
+
+        # ── Hand stability ──
+        self._stability_buf: list[tuple[int, int]] = []  # recent palm positions
+        self._stability_score: float = 1.0  # 0=extremely jittery, 1=rock stable
+
+        # ── Finger curls (continuous) ──
+        self._finger_curls: list[float] = [0.0] * 5
+
     # ── Detection ──────────────────────────────────────────
 
     def process(self, frame: np.ndarray) -> bool:
@@ -208,13 +242,27 @@ class HandTracker:
             now = time.perf_counter()
             raw:      list[tuple[int, int]] = []
             filtered: list[tuple[int, int]] = []
+
             for i, lm in enumerate(raw_lms):
                 rx = lm.x * w
                 ry = lm.y * h
                 raw.append((int(rx), int(ry)))
+
+                # Velocity-adaptive filter parameters
+                spd = self._speed
+                t_s = max(0.0, min(1.0, (spd - config.OEF_SPEED_SLOW)
+                                       / (config.OEF_SPEED_FAST - config.OEF_SPEED_SLOW)))
+                mc = config.OEF_MIN_CUTOFF_SLOW + t_s * (config.OEF_MIN_CUTOFF_FAST - config.OEF_MIN_CUTOFF_SLOW)
+                bt = config.OEF_BETA_SLOW + t_s * (config.OEF_BETA_FAST - config.OEF_BETA_SLOW)
+                self._oef_x[i]._min_cutoff = mc
+                self._oef_x[i]._beta = bt
+                self._oef_y[i]._min_cutoff = mc
+                self._oef_y[i]._beta = bt
+
                 sx = self._oef_x[i](rx, now)
                 sy = self._oef_y[i](ry, now)
                 filtered.append((int(sx), int(sy)))
+
             self.raw_pixel_lms = raw
             self.pixel_lms     = filtered
 
@@ -236,6 +284,29 @@ class HandTracker:
                 )
             self._prev_palm = palm
 
+            # ── Hand stability scoring ──
+            self._stability_buf.append(palm)
+            if len(self._stability_buf) > config.STABILITY_WINDOW:
+                self._stability_buf = self._stability_buf[-config.STABILITY_WINDOW:]
+            if len(self._stability_buf) >= 3:
+                positions = np.array(self._stability_buf, dtype=np.float64)
+                mean_pos = positions.mean(axis=0)
+                jitter = float(np.mean(np.linalg.norm(positions - mean_pos, axis=1)))
+                # Map jitter to 0..1 stability score
+                self._stability_score = max(0.0, min(1.0,
+                    1.0 - (jitter - config.STABILITY_JITTER_LOW)
+                        / (config.STABILITY_JITTER_HIGH - config.STABILITY_JITTER_LOW)
+                ))
+
+            # ── Finger curls ──
+            self._finger_curls = self._compute_curls(raw_lms, raw)
+
+            # ── 3D pinch distance ──
+            self._pinch_3d_dist = self._compute_3d_pinch(raw_lms, w, h)
+
+            # ── Pinch state machine ──
+            self._update_pinch_state(filtered)
+
             return True
 
         self.landmarks     = None
@@ -243,26 +314,203 @@ class HandTracker:
         self.raw_pixel_lms = None
         return False
 
+    # ── Pinch state machine ────────────────────────────────
+
+    def _update_pinch_state(self, filtered: list[tuple[int, int]]):
+        """Apple Vision Pro-style pinch phases: OPEN → CONTACTING → PINCHED → RELEASING."""
+        d = self._pinch_3d_dist
+        idx_pos = filtered[8]  # index tip position
+
+        # Tap cooldown
+        self._tap_detected = False
+        if self._tap_cooldown > 0:
+            self._tap_cooldown -= 1
+
+        prev_phase = self._pinch_phase
+
+        if self._pinch_phase == PinchPhase.OPEN:
+            if d < config.PINCH_ENTER_DISTANCE:
+                self._pinch_phase = PinchPhase.CONTACTING
+                self._pinch_frames = 0
+                self._pinch_start_pos = idx_pos
+                self._pinch_movement = 0.0
+
+        elif self._pinch_phase == PinchPhase.CONTACTING:
+            self._pinch_frames += 1
+            if self._pinch_start_pos:
+                dx = idx_pos[0] - self._pinch_start_pos[0]
+                dy = idx_pos[1] - self._pinch_start_pos[1]
+                self._pinch_movement = math.sqrt(dx * dx + dy * dy)
+            if d < config.PINCH_ENTER_DISTANCE:
+                if self._pinch_frames >= 2:  # confirm after 2 frames
+                    self._pinch_phase = PinchPhase.PINCHED
+            else:
+                # Went back to open before confirming
+                self._pinch_phase = PinchPhase.OPEN
+
+        elif self._pinch_phase == PinchPhase.PINCHED:
+            self._pinch_frames += 1
+            if self._pinch_start_pos:
+                dx = idx_pos[0] - self._pinch_start_pos[0]
+                dy = idx_pos[1] - self._pinch_start_pos[1]
+                self._pinch_movement = math.sqrt(dx * dx + dy * dy)
+            if d > config.PINCH_EXIT_DISTANCE:
+                self._pinch_phase = PinchPhase.RELEASING
+
+        elif self._pinch_phase == PinchPhase.RELEASING:
+            # Check if this was a tap (quick pinch + release)
+            total_frames = self._pinch_frames
+            if (total_frames <= config.TAP_MAX_FRAMES
+                    and self._pinch_movement < config.TAP_MAX_MOVEMENT
+                    and self._tap_cooldown == 0):
+                self._tap_detected = True
+                self._tap_cooldown = config.TAP_COOLDOWN_FRAMES
+            self._pinch_phase = PinchPhase.OPEN
+            self._pinch_frames = 0
+            self._pinch_start_pos = None
+            self._pinch_movement = 0.0
+
+    def _compute_3d_pinch(self, raw_lms, w: int, h: int) -> float:
+        """Compute 3D-aware pinch distance using z-axis depth data."""
+        thumb = raw_lms[4]
+        index = raw_lms[8]
+        dx = (thumb.x - index.x) * w
+        dy = (thumb.y - index.y) * h
+        # z is in a different scale; weight it
+        dz = (thumb.z - index.z) * w * config.PINCH_3D_WEIGHT
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    def _compute_curls(self, raw_lms, raw_px: list[tuple[int, int]]) -> list[float]:
+        """Compute continuous finger curl values [0..1] per finger.
+        Uses angle-based measurement for better accuracy than distance ratio.
+        """
+        wrist = np.array(raw_px[0], dtype=np.float64)
+
+        # For each finger: measure angle at PIP joint (tip-PIP vs PIP-MCP)
+        # Straighter finger → smaller angle → lower curl
+        finger_joints = [
+            # (tip, pip/ip, mcp/cmc)
+            (4, 3, 2),     # thumb: tip, IP, CMC
+            (8, 6, 5),     # index: tip, PIP, MCP
+            (12, 10, 9),   # middle
+            (16, 14, 13),  # ring
+            (20, 18, 17),  # pinky
+        ]
+
+        curls: list[float] = []
+        for tip_i, mid_i, base_i in finger_joints:
+            tip  = np.array(raw_px[tip_i],  dtype=np.float64)
+            mid  = np.array(raw_px[mid_i],  dtype=np.float64)
+            base = np.array(raw_px[base_i], dtype=np.float64)
+
+            # Vector from mid joint to tip and to base
+            v1 = tip - mid
+            v2 = base - mid
+            len1 = np.linalg.norm(v1)
+            len2 = np.linalg.norm(v2)
+
+            if len1 < 1e-6 or len2 < 1e-6:
+                curls.append(0.5)
+                continue
+
+            # Angle at the mid joint (PIP)
+            cos_angle = np.dot(v1, v2) / (len1 * len2)
+            cos_angle = np.clip(cos_angle, -1.0, 1.0)
+            angle = math.acos(float(cos_angle))  # radians
+
+            # Straight finger ≈ π (180°), fully curled ≈ 0
+            # Map: π → 0.0 (extended), 0 → 1.0 (curled)
+            curl = 1.0 - (angle / math.pi)
+            curl = max(0.0, min(1.0, curl))
+
+            # Also factor in tip-to-wrist distance (backup signal)
+            tip_wrist_d = float(np.linalg.norm(tip - wrist))
+            base_wrist_d = float(np.linalg.norm(base - wrist))
+            if base_wrist_d > 1e-6:
+                dist_ratio = tip_wrist_d / base_wrist_d
+                dist_curl = 1.0 - min(1.0, max(0.0, (dist_ratio - 0.3) / 1.2))
+                # Blend angle-based and distance-based (angle is primary)
+                curl = 0.7 * curl + 0.3 * dist_curl
+
+            curls.append(round(curl, 3))
+
+        return curls
+
+    # ── Pinch state queries ────────────────────────────────
+
+    @property
+    def pinch_phase(self) -> str:
+        """Current pinch phase: OPEN / CONTACTING / PINCHED / RELEASING."""
+        return self._pinch_phase
+
+    @property
+    def is_pinched(self) -> bool:
+        """True when fingers are in the PINCHED phase."""
+        return self._pinch_phase == PinchPhase.PINCHED
+
+    @property
+    def is_tap(self) -> bool:
+        """True for exactly ONE frame when a tap (quick pinch-release) is detected."""
+        return self._tap_detected
+
+    @property
+    def is_pinch_holding(self) -> bool:
+        """True when pinched for longer than TAP_MAX_FRAMES (it's a hold/drag, not a tap)."""
+        return (self._pinch_phase == PinchPhase.PINCHED
+                and self._pinch_frames > config.PINCH_HOLD_MIN_FRAMES)
+
+    @property
+    def is_pinch_dragging(self) -> bool:
+        """True when holding a pinch AND hand has moved beyond dead zone."""
+        return (self.is_pinch_holding
+                and self._pinch_movement > config.PINCH_DRAG_DEAD_ZONE)
+
+    @property
+    def pinch_hold_frames(self) -> int:
+        """Number of frames the current pinch has been held."""
+        return self._pinch_frames
+
+    # ── Stability ──────────────────────────────────────────
+
+    @property
+    def stability(self) -> float:
+        """Hand stability score: 0.0 = very jittery, 1.0 = rock-solid."""
+        return self._stability_score
+
+    @property
+    def is_stable(self) -> bool:
+        """True when hand stability is above the gating threshold."""
+        return self._stability_score > 0.3
+
     # ── Finger state (rule fallback) ───────────────────────
 
     def fingers_up(self) -> list[int]:
         """[thumb, index, middle, ring, pinky] as 0/1.
-        Uses RAW landmarks for instant gesture response.
+        Uses continuous curl values with configurable thresholds.
         """
+        curls = self._finger_curls
+        if not any(curls):
+            # Fallback to old method if curls not computed
+            return self._fingers_up_legacy()
+
+        result: list[int] = []
+        for c in curls:
+            result.append(1 if c < config.CURL_EXTENDED_BELOW else 0)
+        return result
+
+    def _fingers_up_legacy(self) -> list[int]:
+        """Legacy finger-up check using raw Y comparison."""
         lms = self.raw_pixel_lms
         if lms is None:
             return [0, 0, 0, 0, 0]
 
         out: list[int] = []
-        # Thumb (horizontal comparison)
         tip = lms[self.TIP_IDS[0]]
         ip  = lms[self.PIP_IDS[0]]
         if self.handedness == "Right":
             out.append(1 if tip[0] < ip[0] else 0)
         else:
             out.append(1 if tip[0] > ip[0] else 0)
-
-        # Other four (vertical)
         for i in range(1, 5):
             tip_pt = lms[self.TIP_IDS[i]]
             pip_pt = lms[self.PIP_IDS[i]]
@@ -278,12 +526,8 @@ class HandTracker:
         return self.pixel_lms[self.TIP_IDS[idx]]
 
     def thumb_index_dist(self) -> float:
-        """Euclidean px distance thumb-tip ↔ index-tip (RAW)."""
-        if self.raw_pixel_lms is None:
-            return float("inf")
-        t = np.array(self.raw_pixel_lms[4], dtype=np.float64)
-        i = np.array(self.raw_pixel_lms[8], dtype=np.float64)
-        return float(np.linalg.norm(t - i))
+        """3D-aware pinch distance (uses z-axis)."""
+        return self._pinch_3d_dist
 
     def thumb_index_mid(self) -> tuple[int, int] | None:
         """Midpoint thumb-tip ↔ index-tip (FILTERED — smooth draw point)."""
@@ -321,40 +565,14 @@ class HandTracker:
     # ── Advanced gesture data ──────────────────────────────
 
     def finger_curl_values(self) -> list[float]:
-        """Return [thumb, index, mid, ring, pinky] as 0.0 (straight) to 1.0 (curled).
-
-        Uses the ratio of tip-to-base distance vs base-to-wrist distance
-        to estimate how much each finger is curled.
-        """
-        lms = self.raw_pixel_lms
-        if lms is None:
-            return [0.0] * 5
-
-        wrist = np.array(lms[0], dtype=np.float64)
-        finger_def = [
-            (4, 2),    # thumb:  tip -> CMC
-            (8, 5),    # index:  tip -> MCP
-            (12, 9),   # middle: tip -> MCP
-            (16, 13),  # ring:   tip -> MCP
-            (20, 17),  # pinky:  tip -> MCP
-        ]
-        curls: list[float] = []
-        for tip_i, base_i in finger_def:
-            tip  = np.array(lms[tip_i],  dtype=np.float64)
-            base = np.array(lms[base_i], dtype=np.float64)
-            td = float(np.linalg.norm(tip - base))
-            bd = float(np.linalg.norm(base - wrist))
-            if bd < 1e-6:
-                curls.append(0.0)
-                continue
-            ratio = td / bd
-            curl = 1.0 - min(1.0, max(0.0, (ratio - 0.3) / 1.2))
-            curls.append(round(curl, 3))
-        return curls
+        """Return [thumb, index, mid, ring, pinky] as 0.0 (straight) to 1.0 (curled)."""
+        return list(self._finger_curls)
 
     def pinch_strength(self) -> float:
-        """Continuous pinch value: 0.0 (open hand) to 1.0 (tips touching)."""
-        d = self.thumb_index_dist()
+        """Continuous pinch value: 0.0 (open hand) to 1.0 (tips touching).
+        Uses 3D-aware distance for more accurate detection.
+        """
+        d = self._pinch_3d_dist
         if d >= config.PINCH_OPEN_DISTANCE:
             return 0.0
         if d <= 5.0:
@@ -386,17 +604,13 @@ class HandTracker:
     # ── Normalized landmarks (for future ML classifiers) ───
 
     def normalized_landmarks(self) -> np.ndarray | None:
-        """Return 21×3 array of normalised landmarks (wrist-centred, scale-invariant).
-        Useful for feeding into custom classifiers.
-        """
+        """Return 21×3 array of normalised landmarks (wrist-centred, scale-invariant)."""
         if self.landmarks is None:
             return None
         raw = np.array([(lm.x, lm.y, lm.z) for lm in self.landmarks],
                        dtype=np.float32)
-        # Centre on wrist
         wrist = raw[0]
         centred = raw - wrist
-        # Scale so max distance from wrist = 1.0
         dists = np.linalg.norm(centred, axis=1)
         max_d = np.max(dists)
         if max_d > 1e-6:
@@ -416,11 +630,36 @@ class HandTracker:
             (0, 17), (17, 18), (18, 19), (19, 20),
             (5, 9), (9, 13), (13, 17),
         ]
+
+        # Color skeleton by pinch phase for visual feedback
+        if self._pinch_phase == PinchPhase.PINCHED:
+            bone_color = (50, 255, 50)    # green when pinched
+            joint_color = (50, 200, 255)  # yellow joints
+        elif self._pinch_phase == PinchPhase.CONTACTING:
+            bone_color = (50, 200, 200)   # yellow-ish approaching
+            joint_color = (50, 150, 255)
+        else:
+            bone_color = (0, 255, 80)     # default green
+            joint_color = (0, 80, 255)
+
         for a, b in conns:
             cv2.line(frame, self.pixel_lms[a], self.pixel_lms[b],
-                     (0, 255, 80), 2, cv2.LINE_AA)
+                     bone_color, 2, cv2.LINE_AA)
         for pt in self.pixel_lms:
-            cv2.circle(frame, pt, 4, (0, 80, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame, pt, 4, joint_color, -1, cv2.LINE_AA)
+
+        # Draw pinch indicator between thumb and index
+        if self.pixel_lms[4] and self.pixel_lms[8]:
+            t, i = self.pixel_lms[4], self.pixel_lms[8]
+            mid = ((t[0] + i[0]) // 2, (t[1] + i[1]) // 2)
+            strength = self.pinch_strength()
+            if strength > 0.3:
+                r = int(8 * (1.0 - strength) + 3)
+                alpha = min(1.0, strength * 1.5)
+                color = (int(50 * (1 - strength) + 50 * strength),
+                         int(255 * strength),
+                         int(80 * (1 - strength)))
+                cv2.circle(frame, mid, r, color, -1, cv2.LINE_AA)
 
     # ── Cleanup ────────────────────────────────────────────
 
@@ -432,6 +671,14 @@ class HandTracker:
         self._prev_palm = None
         self._velocity = (0.0, 0.0)
         self._speed = 0.0
+        self._pinch_phase = PinchPhase.OPEN
+        self._pinch_frames = 0
+        self._pinch_start_pos = None
+        self._pinch_movement = 0.0
+        self._tap_detected = False
+        self._tap_cooldown = 0
+        self._stability_buf.clear()
+        self._stability_score = 1.0
 
     def release(self) -> None:
         self.recognizer.close()

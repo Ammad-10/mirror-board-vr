@@ -1,39 +1,47 @@
 """
-Mirror Board VR — Gesture Engine  (ML-First Hybrid)
-=====================================================
-Combines **MediaPipe Gesture Recognizer ML labels** with fine-grained
-landmark distance checks for a robust, whole-hand gesture system.
+Mirror Board VR — Gesture Engine  (Apple Vision Pro Edition)
+=============================================================
+Combines **MediaPipe Gesture Recognizer ML labels** with a
+pinch state machine and finger curl analysis for Apple Vision Pro
+quality gesture interaction.
 
-How it works
-────────────
-  1. The ML model classifies the whole hand shape into one of:
-       Closed_Fist · Open_Palm · Pointing_Up · Victory
-       Thumb_Up · Thumb_Down · ILoveYou · None
+Apple Vision Pro-inspired design
+────────────────────────────────
+  1. **Pinch = primary interaction** — like Apple, the thumb+index pinch
+     is THE gesture. Quick pinch-release = TAP (select). Sustained
+     pinch = HOLD (draw/drag). This replaces brittle distance thresholds.
 
-  2. For gestures the ML model doesn't cover (pinch, marker-hold,
-     thumb-middle-touch), we check raw landmark distances.
+  2. **Natural hand = idle** — a relaxed hand with slightly curled fingers
+     is IDLE. No need for a closed fist.
 
-  3. We combine both signals:
-       ML + Distance → final Action
+  3. **Palm rejection** — when palm faces away from camera, force IDLE.
 
-  Priority order  (first match wins)
-  ───────────────────────────────────
-   Pinch distance < threshold        →  SELECT
-   Thumb-Middle distance < threshold →  PLACE
-   ML = Closed_Fist                  →  IDLE
-   ML = Open_Palm                    →  ERASE
-   Marker-hold band (T+I extended)   →  DRAW
-   ML = Pointing_Up                  →  CURSOR
-   ML = Victory (T+I+M)             →  LASER
-   ML = ILoveYou                    →  LASER
-   Fallback                          →  IDLE
+  4. **Stability gating** — ignore gesture changes during high hand jitter
+     to prevent accidental triggers.
 
-Adaptive debounce: DRAW = 2 frames, others = 3 frames.
+  5. **Confidence fusion** — combine ML confidence, curl analysis, temporal
+     consistency, and hand stability for robust classification.
+
+  6. **Smooth transitions** — exponential confidence smoothing with
+     adaptive hysteresis prevents flickering.
+
+Action mapping
+──────────────
+  Tap (quick pinch-release)           →  SELECT (toolbar clicks, portal)
+  Pinch + hold + drag                 →  DRAW (pen, eraser, highlighter)
+  Thumb + Middle touch                →  PLACE (move documents)
+  Open Palm (ML)                      →  ERASE
+  Point finger (ML or curl)           →  CURSOR
+  Peace sign / ILoveYou (ML)          →  LASER
+  Relaxed / Fist / Thumb gestures     →  IDLE
+
+  Priority: DRAW > SELECT > PLACE > ERASE > LASER > CURSOR > IDLE
 """
 
 from __future__ import annotations
 
 import collections
+import math
 from enum import Enum, auto
 
 import config
@@ -69,7 +77,12 @@ _THUMB_LABELS = {"Thumb_Up", "Thumb_Down"}
 
 
 class GestureEngine:
-    """ML-first hybrid gesture classifier with adaptive debounce and hysteresis."""
+    """Apple Vision Pro-style gesture classifier.
+
+    Uses the pinch state machine from HandTracker (tap / hold / drag)
+    combined with ML gesture labels and finger curl analysis for
+    robust, flicker-free gesture recognition.
+    """
 
     def __init__(self):
         self._pending:   Action = Action.IDLE
@@ -83,38 +96,74 @@ class GestureEngine:
         # Confidence smoothing
         self._conf_buf: collections.deque = collections.deque(maxlen=10)
 
+        # Action probability smoothing (per-action EMA)
+        self._action_scores: dict[Action, float] = {a: 0.0 for a in Action}
+
+        # Tap event forwarding
+        self._tap_event: bool = False
+
     # ── Public ──────────────────────────────────────────────
 
     def classify(
         self,
-        ml_gesture:   str,
+        ml_gesture:    str,
         ml_confidence: float,
-        fingers:      list[int],
-        pinch_dist:   float,
-        place_dist:   float,
-        mode: InteractionMode = InteractionMode.MANUAL,
+        fingers:       list[int],
+        pinch_dist:    float,
+        place_dist:    float,
+        mode:          InteractionMode = InteractionMode.MANUAL,
+        # New Apple-style inputs
+        is_pinched:      bool = False,
+        is_tap:          bool = False,
+        is_pinch_dragging: bool = False,
+        is_pinch_holding:  bool = False,
+        pinch_strength:  float = 0.0,
+        finger_curls:    list[float] | None = None,
+        palm_facing:     bool = True,
+        stability:       float = 1.0,
     ) -> Action:
         """Return the debounced action for the current frame.
 
         Parameters
         ----------
-        ml_gesture    : ML whole-hand classification string
-        ml_confidence : ML confidence score [0..1]
-        fingers       : [thumb, index, mid, ring, pinky] as 0/1  (rule fallback)
-        pinch_dist    : px distance thumb-tip ↔ index-tip  (raw)
-        place_dist    : px distance thumb-tip ↔ middle-tip (raw)
-        mode          : current interaction mode
+        ml_gesture        : ML whole-hand classification string
+        ml_confidence     : ML confidence score [0..1]
+        fingers           : [thumb, index, mid, ring, pinky] as 0/1
+        pinch_dist        : 3D-aware thumb-index distance (px)
+        place_dist        : px distance thumb-tip ↔ middle-tip
+        mode              : current interaction mode
+        is_pinched        : True if pinch state machine says PINCHED
+        is_tap            : True for one frame on quick pinch-release
+        is_pinch_dragging : True when holding pinch + moving
+        is_pinch_holding  : True when holding pinch past threshold
+        pinch_strength    : continuous 0..1 pinch value
+        finger_curls      : continuous [0..1] curl per finger
+        palm_facing       : True if palm faces camera
+        stability         : 0..1 hand stability score
         """
-        if mode == InteractionMode.GESTURE:
+        if finger_curls is None:
+            finger_curls = [0.0] * 5
+
+        # Forward tap event
+        self._tap_event = is_tap
+
+        # ── Palm rejection ──
+        if config.PALM_REJECT_ENABLED and not palm_facing:
+            raw = Action.IDLE
+        elif mode == InteractionMode.GESTURE:
             raw = self._gesture_mode(
                 ml_gesture, ml_confidence, fingers, pinch_dist, place_dist,
+                is_pinched, is_tap, is_pinch_dragging, is_pinch_holding,
+                pinch_strength, finger_curls, stability,
             )
         else:
             raw = self._manual_mode(
                 ml_gesture, ml_confidence, fingers, pinch_dist, place_dist,
+                is_pinched, is_tap, is_pinch_dragging, is_pinch_holding,
+                pinch_strength, finger_curls, stability,
             )
 
-        # Adaptive debounce with hysteresis
+        # ── Adaptive debounce with hysteresis ──
         if raw == self._pending:
             self._frames += 1
         else:
@@ -125,18 +174,34 @@ class GestureEngine:
                   if raw == Action.DRAW
                   else config.GESTURE_DEBOUNCE_OTHER)
 
-        # Hysteresis: switching AWAY from a confirmed action requires
-        # extra frames, preventing flicker between two gestures
+        # Hysteresis: switching AWAY from a confirmed action needs extra
+        # frames — but TAP and SELECT bypass this for instant response
         if raw != self._confirmed and self._confirmed != Action.IDLE:
-            needed += config.GESTURE_HYSTERESIS_FRAMES
+            if raw != Action.SELECT:
+                needed += config.GESTURE_HYSTERESIS_FRAMES
+
+        # Stability gating: if hand is very jittery, increase required frames
+        if stability < 0.3:
+            needed += 2
 
         if self._frames >= needed:
             if self._confirmed != self._pending:
                 self._hold_frames = 0
             self._confirmed = self._pending
 
+        # TAP always triggers SELECT instantly (1-frame override)
+        if is_tap and self._confirmed != Action.DRAW:
+            self._confirmed = Action.SELECT
+            self._pending = Action.SELECT
+            self._frames = needed
+
         self._hold_frames += 1
         return self._confirmed
+
+    @property
+    def is_tap_event(self) -> bool:
+        """True for exactly one frame when a tap gesture fires."""
+        return self._tap_event
 
     def detect_swipe(
         self, velocity: tuple[float, float], speed: float,
@@ -176,130 +241,175 @@ class GestureEngine:
         self._hold_frames = 0
         self._swipe_cooldown = 0
         self._conf_buf.clear()
+        self._tap_event = False
+        self._action_scores = {a: 0.0 for a in Action}
 
     # ── Manual mode ─────────────────────────────────────────
-    #    User picks tools from toolbar; DRAW = use selected tool.
-    #    ML gesture helps with IDLE / ERASE / CURSOR detection.
+    #    User picks tools from toolbar; pinch-drag = use selected tool.
+    #    Tap = select toolbar button.
 
     @staticmethod
     def _manual_mode(
         mg: str, mc: float,
         fingers: list[int], pd: float, md: float,
+        is_pinched: bool, is_tap: bool, is_dragging: bool,
+        is_holding: bool, pinch_str: float,
+        curls: list[float], stability: float,
     ) -> Action:
         thumb, index, mid, ring, pinky = fingers
 
-        # ── Pen-hold posture: index up, ring & pinky down ──
-        # When thumb touches index the "thumb-up" flag is unreliable
-        # (tip moves inward), so we check two sub-cases:
-        #   A) tips touching  (pd small)  — don't require thumb-up
-        #   B) tips apart      (pd moderate) — require thumb-up
-        pen_touch = (pd < config.PINCH_THRESHOLD
-                     and index and not ring and not pinky)
-        pen_ext   = (thumb and index and not ring and not pinky
-                     and pd < config.DRAW_THUMB_INDEX_MAX)
-
-        # 1) Pen-hold → DRAW  (highest priority — user is writing)
-        if pen_touch or pen_ext:
+        # ── 1) Pinch-and-drag → DRAW (primary: Apple-style draw) ──
+        #    When user pinches and moves, they're drawing/writing.
+        if is_dragging and not ring and not pinky:
             return Action.DRAW
 
-        # 2) Pinch → SELECT  (only when NOT in pen-hold posture)
-        if pd < config.PINCH_THRESHOLD:
+        # ── 2) Pinch hold (stationary) → DRAW ──
+        #    Pinch held but not moving much yet — keep DRAW so strokes
+        #    start immediately, not after movement threshold.
+        if is_holding and not ring and not pinky:
+            return Action.DRAW
+
+        # ── 3) Pinch (just entered) → potential DRAW ──
+        #    Short pinch that hasn't been classified as tap yet.
+        #    Mark as DRAW to reduce latency for drawing.
+        if is_pinched and index and not ring and not pinky:
+            return Action.DRAW
+
+        # ── 4) Tap → SELECT (instant, one-frame) ──
+        if is_tap:
             return Action.SELECT
 
-        # 3) Thumb ↔ middle touch → PLACE
+        # ── 5) Strong pinch without pen posture → SELECT ──
+        if pd < config.PINCH_THRESHOLD and pinch_str > 0.85:
+            # All fingers curled = SELECT, not DRAW
+            if ring or pinky or (not index):
+                return Action.SELECT
+
+        # ── 6) Thumb ↔ middle touch → PLACE ──
         if md < config.PLACE_THRESHOLD and thumb:
             return Action.PLACE
 
-        # 4) ML: Fist → IDLE  (high confidence)
-        if mg in _FIST_LABELS and mc > 0.6:
+        # ── 7) ML: Fist → IDLE ──
+        if mg in _FIST_LABELS and mc > 0.55:
             return Action.IDLE
 
-        # 5) ML: Pointing Up → CURSOR
-        if mg in _POINT_LABELS and mc > 0.5:
+        # ── 8) ML: Pointing Up → CURSOR ──
+        if mg in _POINT_LABELS and mc > 0.45:
             return Action.CURSOR
 
-        # 6) Rule fallback: index only → CURSOR
-        if index and not mid and not ring and not pinky:
+        # ── 9) Curl-based: index extended, rest curled → CURSOR ──
+        if (len(curls) == 5
+                and curls[1] < config.CURL_EXTENDED_BELOW  # index extended
+                and curls[3] > config.CURL_CURLED_ABOVE    # ring curled
+                and curls[4] > config.CURL_CURLED_ABOVE):  # pinky curled
             return Action.CURSOR
 
-        # 7) ML: Victory / ILoveYou → CURSOR (in manual, no auto-laser)
+        # ── 10) ML: Victory/ILoveYou → CURSOR (manual mode) ──
         if mg in _PEACE_LABELS and mc > 0.5:
             return Action.CURSOR
 
-        # 8) Rule fallback: peace sign → CURSOR
+        # ── 11) Peace sign rule → CURSOR ──
         if index and mid and not ring and not pinky and not thumb:
             return Action.CURSOR
+
+        # ── 12) Natural idle: relaxed hand ──
+        #    If most fingers are in the "neutral zone" (not fully extended,
+        #    not fully curled), the hand is relaxed.  Apple treats this as idle.
+        if len(curls) == 5:
+            neutral_count = sum(1 for c in curls[1:]
+                                if config.CURL_EXTENDED_BELOW <= c <= config.CURL_CURLED_ABOVE)
+            if neutral_count >= 3:
+                return Action.IDLE
 
         return Action.IDLE
 
     # ── Gesture mode ────────────────────────────────────────
-    #    Hand poses auto-switch tools — ML gesture is primary signal.
+    #    Hand poses auto-switch tools — ML gesture + pinch state.
 
     @staticmethod
     def _gesture_mode(
         mg: str, mc: float,
         fingers: list[int], pd: float, md: float,
+        is_pinched: bool, is_tap: bool, is_dragging: bool,
+        is_holding: bool, pinch_str: float,
+        curls: list[float], stability: float,
     ) -> Action:
         thumb, index, mid, ring, pinky = fingers
 
-        # ── Pen-hold posture: index up, ring & pinky down ──
-        # Two sub-cases (same logic as manual mode):
-        #   A) tips touching  — thumb-up unreliable, skip it
-        #   B) tips apart     — require thumb-up
-        pen_touch = (pd < config.PINCH_THRESHOLD
-                     and index and not ring and not pinky)
-        pen_ext   = (thumb and index and not ring and not pinky
-                     and pd < config.DRAW_THUMB_INDEX_MAX)
-
-        # 1) Pen-hold → DRAW  (highest priority)
-        if pen_touch or pen_ext:
-            # If middle also up + ML says Victory → LASER instead
+        # ── 1) Pinch-and-drag → DRAW ──
+        if is_dragging and not ring and not pinky:
+            # But if middle also up + ML says Victory → LASER instead
             if mid and mg in _PEACE_LABELS and mc > 0.5:
                 return Action.LASER
             return Action.DRAW
 
-        # 2) Pinch → SELECT  (only when NOT in pen-hold posture)
-        if pd < config.PINCH_THRESHOLD:
+        # ── 2) Pinch hold → DRAW ──
+        if is_holding and not ring and not pinky:
+            if mid and mg in _PEACE_LABELS and mc > 0.5:
+                return Action.LASER
+            return Action.DRAW
+
+        # ── 3) Pinch just entered → DRAW ──
+        if is_pinched and index and not ring and not pinky:
+            return Action.DRAW
+
+        # ── 4) Tap → SELECT ──
+        if is_tap:
             return Action.SELECT
 
-        # 3) Thumb ↔ middle touch → PLACE
+        # ── 5) Strong pinch (all down) → SELECT ──
+        if pd < config.PINCH_THRESHOLD and pinch_str > 0.85:
+            if ring or pinky or (not index):
+                return Action.SELECT
+
+        # ── 6) Thumb ↔ middle touch → PLACE ──
         if md < config.PLACE_THRESHOLD and thumb:
             return Action.PLACE
 
-        # 4) ML: Fist → IDLE
-        if mg in _FIST_LABELS and mc > 0.55:
+        # ── 7) ML: Fist → IDLE ──
+        if mg in _FIST_LABELS and mc > 0.50:
             return Action.IDLE
 
-        # 5) ML: Open_Palm → ERASE
-        if mg in _PALM_LABELS and mc > 0.55:
+        # ── 8) ML: Open_Palm → ERASE ──
+        if mg in _PALM_LABELS and mc > 0.50:
             return Action.ERASE
 
-        # 6) Rule fallback: 4+ fingers → ERASE
+        # ── 9) Curl-based erase: all fingers extended ──
         total = sum(fingers)
         if total >= 4 and index and mid and ring:
             return Action.ERASE
 
-        # 7) ML: Victory → LASER
-        if mg in _PEACE_LABELS and mc > 0.5:
+        # ── 10) ML: Victory → LASER ──
+        if mg in _PEACE_LABELS and mc > 0.45:
             return Action.LASER
 
-        # 8) ML: ILoveYou → LASER
-        if mg in _ILY_LABELS and mc > 0.5:
+        # ── 11) ML: ILoveYou → LASER ──
+        if mg in _ILY_LABELS and mc > 0.45:
             return Action.LASER
 
-        # 9) ML: Pointing_Up → CURSOR
-        if mg in _POINT_LABELS and mc > 0.5:
+        # ── 12) ML: Pointing_Up → CURSOR ──
+        if mg in _POINT_LABELS and mc > 0.45:
             return Action.CURSOR
 
-        # 10) Rule fallback: index only → CURSOR
-        if index and not mid and not ring and not pinky:
+        # ── 13) Curl-based cursor: index extended only ──
+        if (len(curls) == 5
+                and curls[1] < config.CURL_EXTENDED_BELOW
+                and curls[3] > config.CURL_CURLED_ABOVE
+                and curls[4] > config.CURL_CURLED_ABOVE):
             return Action.CURSOR
 
-        # 11) ML: Thumb up/down → IDLE
+        # ── 14) Thumb gestures → IDLE ──
         if mg in _THUMB_LABELS:
             return Action.IDLE
 
-        # 12) Fallback
+        # ── 15) Natural idle (relaxed hand) ──
+        if len(curls) == 5:
+            neutral_count = sum(1 for c in curls[1:]
+                                if config.CURL_EXTENDED_BELOW <= c <= config.CURL_CURLED_ABOVE)
+            if neutral_count >= 3:
+                return Action.IDLE
+
+        # ── 16) Fallback ──
         if total == 0:
             return Action.IDLE
 

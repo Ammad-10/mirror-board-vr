@@ -637,7 +637,7 @@ def _draw_debug(frame, tracker, gesture, action):
     y0 = 90
     x0 = 10
     ov = frame.copy()
-    cv2.rectangle(ov, (x0, y0 - 18), (x0 + 270, y0 + 195), (10, 10, 14), -1)
+    cv2.rectangle(ov, (x0, y0 - 18), (x0 + 290, y0 + 215), (10, 10, 14), -1)
     cv2.addWeighted(ov, 0.82, frame, 0.18, 0, frame)
 
     # ML gesture label + confidence (raw / smoothed)
@@ -678,16 +678,36 @@ def _draw_debug(frame, tracker, gesture, action):
     cv2.putText(frame, f"Speed: {spd:.0f}  Pinch: {ps:.0%}", (x0, y0 + 144),
                 font, 0.34, (130, 130, 150), 1, cv2.LINE_AA)
 
+    # Pinch state machine (Apple-style)
+    phase = tracker.pinch_phase
+    phase_colors = {
+        "open": (130, 130, 150), "contacting": (80, 200, 200),
+        "pinched": (80, 255, 80), "releasing": (100, 150, 255),
+    }
+    pc = phase_colors.get(phase, (130, 130, 150))
+    tap_str = " TAP!" if tracker.is_tap else ""
+    drag_str = " DRAG" if tracker.is_pinch_dragging else (
+        " HOLD" if tracker.is_pinch_holding else "")
+    cv2.putText(frame, f"Pinch: {phase.upper()}{tap_str}{drag_str}", (x0, y0 + 162),
+                font, 0.34, pc, 1, cv2.LINE_AA)
+
+    # Stability score
+    stab = tracker.stability
+    stab_color = (80, 255, 80) if stab > 0.7 else (
+        (80, 200, 200) if stab > 0.3 else (100, 100, 255))
+    cv2.putText(frame, f"Stability: {stab:.0%}", (x0 + 150, y0 + 162),
+                font, 0.34, stab_color, 1, cv2.LINE_AA)
+
     # Finger curl values
     curls = tracker.finger_curl_values()
     curl_str = "  ".join(f"{labels[i]}:{curls[i]:.1f}" for i in range(5))
-    cv2.putText(frame, f"Curl: {curl_str}", (x0, y0 + 164),
+    cv2.putText(frame, f"Curl: {curl_str}", (x0, y0 + 180),
                 font, 0.30, (130, 130, 150), 1, cv2.LINE_AA)
 
     # Palm direction & depth
     facing = "CAM" if tracker.palm_facing_camera() else "AWAY"
     depth = tracker.z_depth()
-    cv2.putText(frame, f"Palm: {facing}  Z: {depth:.2f}", (x0, y0 + 182),
+    cv2.putText(frame, f"Palm: {facing}  Z: {depth:.2f}", (x0, y0 + 198),
                 font, 0.30, (130, 130, 150), 1, cv2.LINE_AA)
 
 
@@ -944,6 +964,15 @@ def main():
                 pinch_dist=pinch_dist,
                 place_dist=place_dist,
                 mode=toolbar.interaction_mode,
+                # Apple Vision Pro-style inputs
+                is_pinched=tracker.is_pinched,
+                is_tap=tracker.is_tap,
+                is_pinch_dragging=tracker.is_pinch_dragging,
+                is_pinch_holding=tracker.is_pinch_holding,
+                pinch_strength=tracker.pinch_strength(),
+                finger_curls=tracker.finger_curl_values(),
+                palm_facing=tracker.palm_facing_camera(),
+                stability=tracker.stability,
             )
             idx_tip    = tracker.fingertip(1)
             pen_point  = tracker.thumb_index_mid()
@@ -984,10 +1013,8 @@ def main():
         # -- VR File Portal interaction --
         if portal.is_visible:
             p_cursor = idx_tip if found else None
-            # Use raw pinch_strength — gesture engine prioritises DRAW
-            # over SELECT when thumb touches index, so action==SELECT
-            # would never fire inside the portal.
-            p_pinch = found and tracker.pinch_strength() > 0.85
+            # Use pinch state machine: tap or pinch = interact
+            p_pinch = found and (tracker.is_pinched or tracker.is_tap)
 
             # Mouse overrides: position + left-click acts as cursor+pinch
             if mouse.pos is not None:
@@ -1035,9 +1062,10 @@ def main():
             in_tb = idx_tip is not None and toolbar.in_toolbar(idx_tip[1])
             in_tb = in_tb or mouse_in_tb
 
-            # Toolbar selection: hand SELECT or mouse click
-            tb_select = (in_tb and action == Action.SELECT) or \
-                        (mouse_in_tb and mouse.left_clicked)
+            # Toolbar selection: hand SELECT/TAP or mouse click
+            hand_tb_select = in_tb and (action == Action.SELECT or
+                                         (found and tracker.is_tap))
+            tb_select = hand_tb_select or (mouse_in_tb and mouse.left_clicked)
 
             if tb_select:
                 sel = toolbar.try_select()

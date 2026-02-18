@@ -44,9 +44,22 @@ MIN_TRACKING_CONFIDENCE  = 0.7
 # ============================================================
 # One Euro Filter (cursor smoothing — filtered for draw point)
 # ============================================================
-OEF_MIN_CUTOFF = 1.0        # lower = smoother, more lag
-OEF_BETA       = 0.01       # higher = faster reaction to speed
+OEF_MIN_CUTOFF = 0.8        # lower = smoother, more lag
+OEF_BETA       = 0.005      # higher = faster reaction to speed
 OEF_D_CUTOFF   = 1.0
+
+
+# ============================================================
+# Velocity-Adaptive Smoothing  (Apple-style)
+# ============================================================
+# When hand moves slowly → max smoothing (OEF_MIN_CUTOFF_SLOW)
+# When hand moves fast   → min smoothing (OEF_MIN_CUTOFF_FAST)
+OEF_MIN_CUTOFF_SLOW = 0.4      # ultra-smooth for stationary/slow hand
+OEF_MIN_CUTOFF_FAST = 3.0      # responsive during fast movement
+OEF_BETA_SLOW       = 0.001    # minimal speed-reactivity when slow
+OEF_BETA_FAST       = 0.05     # high speed-reactivity when fast
+OEF_SPEED_SLOW      = 3.0      # px/frame below = "slow"
+OEF_SPEED_FAST      = 40.0     # px/frame above = "fast"
 
 
 # ============================================================
@@ -62,6 +75,33 @@ TOOLBAR_SELECT_COOLDOWN = 18      # frames between toolbar selections
 
 # ML Gesture Recognizer confidence floor (per-gesture fine-tuning in gesture_engine.py)
 ML_GESTURE_MIN_CONFIDENCE = 0.50
+
+
+# ============================================================
+# Pinch State Machine  (Apple Vision Pro style)
+# ============================================================
+# Pinch detection uses 3D-aware distance + angle between thumb & index
+PINCH_ENTER_DISTANCE     = 35.0    # px: thumb-index < this → pinch starts
+PINCH_EXIT_DISTANCE      = 55.0    # px: thumb-index > this → pinch ends (hysteresis)
+PINCH_3D_WEIGHT          = 0.3     # blend weight for z-axis in pinch distance
+
+# Tap detection: quick pinch + release
+TAP_MAX_FRAMES           = 12      # max frames pinch held to count as tap
+TAP_COOLDOWN_FRAMES      = 8       # frames to wait before next tap registers
+TAP_MAX_MOVEMENT         = 25.0    # max px movement during tap (reject if hand moved too much)
+
+# Pinch-and-drag: sustained pinch
+PINCH_HOLD_MIN_FRAMES    = 5       # frames of sustained pinch before drag starts
+PINCH_DRAG_DEAD_ZONE     = 4.0     # px movement threshold to begin dragging
+
+# Hand stability
+STABILITY_WINDOW         = 8       # frames to measure hand jitter
+STABILITY_JITTER_LOW     = 2.0     # px: below = very stable
+STABILITY_JITTER_HIGH    = 15.0    # px: above = unstable
+STABILITY_GATE_THRESHOLD = 20.0    # px jitter: above this, ignore gesture changes
+
+# Palm rejection
+PALM_REJECT_ENABLED      = True    # ignore gestures when palm faces away
 
 
 # ============================================================
@@ -248,9 +288,13 @@ TEXT_BG_ALPHA           = 0.6
 # ============================================================
 # Hand Model Upgrades
 # ============================================================
-VELOCITY_SMOOTHING      = 0.4       # EMA alpha for hand velocity
+VELOCITY_SMOOTHING      = 0.35      # EMA alpha for hand velocity
 SWIPE_SPEED_THRESHOLD   = 180.0     # px/frame to trigger swipe
 PINCH_OPEN_DISTANCE     = 120.0     # distance where pinch_strength = 0
+
+# Per-finger curl thresholds (0=straight, 1=curled)
+CURL_EXTENDED_BELOW     = 0.35      # finger is "extended" if curl < this
+CURL_CURLED_ABOVE       = 0.60      # finger is "curled" if curl > this
 
 
 # ============================================================
