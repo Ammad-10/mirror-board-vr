@@ -305,12 +305,18 @@ class Toolbar:
                 rounded_rect(frame, (ax1, ay1), (ax2, ay2),
                               config.TOOLBAR_ACTIVE_BG, -1, 7)
 
-            # Hover glow
+            # Hover glow (Apple VR-style enhanced feedback)
             if btn._hover:
                 ov2 = frame.copy()
-                rounded_rect(ov2, (ax1 - 1, ay1 - 1), (ax2 + 1, ay2 + 1),
-                              config.TOOLBAR_HOVER, -1, 8)
-                cv2.addWeighted(ov2, 0.55, frame, 0.45, 0, frame)
+                # Multi-layer glow for depth
+                rounded_rect(ov2, (ax1 - 2, ay1 - 2), (ax2 + 2, ay2 + 2),
+                              config.TOOLBAR_HOVER, -1, 10)
+                cv2.addWeighted(ov2, 0.65, frame, 0.35, 0, frame)
+                # Outer subtle glow
+                ov3 = frame.copy()
+                rounded_rect(ov3, (ax1 - 3, ay1 - 3), (ax2 + 3, ay2 + 3),
+                              tuple(int(c * 0.4) for c in config.TOOLBAR_HOVER), 1, 11)
+                cv2.addWeighted(ov3, 0.3, frame, 0.7, 0, frame)
 
             # Content
             if btn.action == "interaction_mode":

@@ -137,13 +137,16 @@ class CursorTrail:
         self.pts.clear()
 
     def draw(self, frame: np.ndarray, color: tuple, base_r: int = 4):
+        """Draw fading trail with Apple VR-style smooth fade."""
         n = len(self.pts)
         if n < 2:
             return
         for i, pt in enumerate(self.pts):
+            # Smooth fade with exponential decay for natural feel
             a = (i + 1) / n
-            r = max(1, int(base_r * a))
-            c = tuple(int(ch * a * 0.5) for ch in color)
+            fade = a * a  # quadratic fade for smoother tail
+            r = max(1, int(base_r * fade))
+            c = tuple(int(ch * fade * 0.6) for ch in color)  # brighter trail
             cv2.circle(frame, pt, r, c, -1, cv2.LINE_AA)
 
 
@@ -184,7 +187,7 @@ class LaserTrail:
 # ============================================================
 
 def draw_presence_ring(frame, pos, action, t: float):
-    """Draw a pulsing VR-style glow ring around the active hand point."""
+    """Draw a pulsing VR-style glow ring around the active hand point (Apple VR enhanced)."""
     if pos is None:
         return
 
@@ -199,18 +202,26 @@ def draw_presence_ring(frame, pos, action, t: float):
     base_r = config.PRESENCE_RING_RADIUS
     pulse = config.PRESENCE_PULSE_AMOUNT
 
-    # Sinusoidal pulse
+    # Sinusoidal pulse with smoother animation
     phase = math.sin(t * config.PRESENCE_PULSE_SPEED * 2.0 * math.pi)
     r = int(base_r * (1.0 + pulse * phase))
-    a = config.PRESENCE_RING_ALPHA * (0.85 + 0.15 * phase)
+    a = config.PRESENCE_RING_ALPHA * (0.90 + 0.10 * phase)
 
     ov = frame.copy()
+    # Main ring with enhanced visibility
     cv2.circle(ov, pos, r, color, 2, cv2.LINE_AA)
-    cv2.circle(ov, pos, r + 5, color, 1, cv2.LINE_AA)
-    # Extra outer glow for active actions
+    # Secondary ring for depth
+    cv2.circle(ov, pos, r + 6, color, 1, cv2.LINE_AA)
+    # Extra outer glow for active actions (Apple VR-style)
     if action in (Action.DRAW, Action.LASER, Action.ERASE):
-        cv2.circle(ov, pos, r + 10,
-                   tuple(c // 2 for c in color), 1, cv2.LINE_AA)
+        glow_r = r + 12
+        glow_color = tuple(int(c * 0.4) for c in color)
+        cv2.circle(ov, pos, glow_r, glow_color, 1, cv2.LINE_AA)
+        # Additional subtle outer ring
+        cv2.circle(ov, pos, glow_r + 4, tuple(int(c * 0.2) for c in color), 1, cv2.LINE_AA)
+    # Inner highlight dot for precision feedback
+    if action == Action.DRAW:
+        cv2.circle(ov, pos, 3, color, -1, cv2.LINE_AA)
     cv2.addWeighted(ov, a, frame, 1 - a, 0, frame)
 
 
@@ -219,37 +230,43 @@ def draw_presence_ring(frame, pos, action, t: float):
 # ============================================================
 
 def draw_gesture_bar(frame, ml_gesture: str, ml_confidence: float, w: int):
-    """A small confidence bar in the top-right corner."""
+    """A small confidence bar in the top-right corner (Apple VR enhanced)."""
     if ml_gesture == "None":
         return
 
-    bar_w = 120
-    bar_h = 6
-    x1 = w - bar_w - 14
-    y1 = 14
+    bar_w = 140  # wider for better visibility
+    bar_h = 8    # taller for clearer feedback
+    x1 = w - bar_w - 16
+    y1 = 16
     font = cv2.FONT_HERSHEY_SIMPLEX
 
-    # Label
+    # Label with improved contrast
     label = ml_gesture.replace("_", " ")
-    cv2.putText(frame, label, (x1, y1 + bar_h + 16),
-                font, 0.35, (160, 160, 175), 1, cv2.LINE_AA)
+    cv2.putText(frame, label, (x1, y1 + bar_h + 18),
+                font, 0.38, (180, 180, 195), 1, cv2.LINE_AA)
 
-    # Bar background
-    cv2.rectangle(frame, (x1, y1), (x1 + bar_w, y1 + bar_h),
-                  (40, 40, 50), -1)
+    # Bar background with rounded corners effect
+    ov = frame.copy()
+    rounded_rect(ov, (x1, y1), (x1 + bar_w, y1 + bar_h),
+                 (35, 35, 45), -1, 4)
+    cv2.addWeighted(ov, 0.85, frame, 0.15, 0, frame)
 
-    # Bar fill
+    # Bar fill with gradient-like effect
     fill_w = int(bar_w * ml_confidence)
-    bar_color = ((80, 255, 120) if ml_confidence > 0.7
-                 else (80, 200, 255) if ml_confidence > 0.4
-                 else (80, 80, 180))
-    cv2.rectangle(frame, (x1, y1), (x1 + fill_w, y1 + bar_h),
-                  bar_color, -1)
+    bar_color = ((90, 255, 130) if ml_confidence > 0.7
+                 else (90, 210, 255) if ml_confidence > 0.4
+                 else (90, 90, 190))
+    if fill_w > 0:
+        rounded_rect(frame, (x1, y1), (x1 + fill_w, y1 + bar_h),
+                     bar_color, -1, 4)
+        # Highlight on top edge
+        cv2.line(frame, (x1, y1), (x1 + fill_w, y1),
+                 tuple(min(255, c + 30) for c in bar_color), 1, cv2.LINE_AA)
 
-    # Confidence %
+    # Confidence % with better visibility
     pct = f"{ml_confidence:.0%}"
-    cv2.putText(frame, pct, (x1 + bar_w + 6, y1 + bar_h + 1),
-                font, 0.30, (130, 130, 145), 1, cv2.LINE_AA)
+    cv2.putText(frame, pct, (x1 + bar_w + 8, y1 + bar_h + 2),
+                font, 0.32, (150, 150, 165), 1, cv2.LINE_AA)
 
 
 # ============================================================
@@ -846,30 +863,36 @@ def show_startup_banner():
 
 
 def draw_startup_banner(frame, w, h):
+    """Enhanced startup banner with Apple VR-style welcome message."""
     rem = _startup_end - time.time()
     if rem <= 0:
         return
 
-    alpha = min(1.0, rem / 0.5) * 0.7
+    alpha = min(1.0, rem / 0.5) * 0.75  # slightly more opaque
     font = cv2.FONT_HERSHEY_SIMPLEX
 
     lines = [
-        ("Mirror Board VR", 0.9, 2, config.HELP_TITLE_COLOR),
-        ("Press ? for help  |  Tab to switch modes", 0.42, 1, (160, 160, 180)),
+        ("Mirror Board VR", 0.95, 2, config.HELP_TITLE_COLOR),
+        ("Premium Gesture-Controlled Whiteboard", 0.45, 1, (180, 180, 200)),
+        ("Press ? for help  |  Tab to switch modes", 0.40, 1, (150, 150, 170)),
     ]
 
-    cy = h // 2 - 20
+    cy = h // 2 - 30
     ov = frame.copy()
-    rounded_rect(ov, (w // 2 - 240, cy - 40), (w // 2 + 240, cy + 50),
-                  (14, 14, 20), -1, 16)
+    rounded_rect(ov, (w // 2 - 280, cy - 50), (w // 2 + 280, cy + 60),
+                  (16, 16, 22), -1, 18)
+    # Subtle border glow
+    rounded_rect(ov, (w // 2 - 280, cy - 50), (w // 2 + 280, cy + 60),
+                  config.TOOLBAR_ACCENT, 1, 18)
     cv2.addWeighted(ov, alpha, frame, 1 - alpha, 0, frame)
 
-    for text, scale, thick, color in lines:
+    for i, (text, scale, thick, color) in enumerate(lines):
         (tw, th), _ = cv2.getTextSize(text, font, scale, thick)
-        tc = tuple(int(c * min(1.0, rem / 0.5)) for c in color)
+        fade = min(1.0, rem / 0.5)
+        tc = tuple(int(c * fade) for c in color)
         cv2.putText(frame, text, (w // 2 - tw // 2, cy),
                     font, scale, tc, thick, cv2.LINE_AA)
-        cy += th + 18
+        cy += th + (20 if i == 0 else 14)
 
 
 # ============================================================
@@ -928,6 +951,10 @@ def main():
 
     show_startup_banner()
     app_start = time.perf_counter()
+    
+    # First-time user hint (show after startup banner)
+    first_run_hint_shown = False
+    first_run_hint_time = 0.0
 
     # -- Create window and register mouse callback --
     cv2.namedWindow(config.WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
@@ -1324,6 +1351,31 @@ def main():
 
         # Startup banner
         draw_startup_banner(output, w, h)
+        
+        # First-time user gesture hint (after startup banner fades)
+        if not first_run_hint_shown and time.time() > _startup_end + 1.0:
+            if not found and mouse.pos is None:
+                if first_run_hint_time == 0.0:
+                    first_run_hint_time = time.time()
+                hint_age = time.time() - first_run_hint_time
+                if hint_age < 5.0:  # Show for 5 seconds
+                    font = cv2.FONT_HERSHEY_SIMPLEX
+                    hint_text = "Show your hand to begin"
+                    (tw, th), _ = cv2.getTextSize(hint_text, font, 0.50, 1)
+                    hint_y = h // 2 + 80
+                    hint_alpha = 0.6 * (1.0 - min(1.0, hint_age / 5.0))
+                    ov_hint = output.copy()
+                    rounded_rect(ov_hint, (w // 2 - tw // 2 - 20, hint_y - th - 8),
+                                  (w // 2 + tw // 2 + 20, hint_y + 8),
+                                  (20, 20, 28), -1, 8)
+                    cv2.addWeighted(ov_hint, hint_alpha, output, 1 - hint_alpha, 0, output)
+                    hint_color = tuple(int(c * hint_alpha) for c in (200, 200, 220))
+                    cv2.putText(output, hint_text, (w // 2 - tw // 2, hint_y),
+                                font, 0.50, hint_color, 1, cv2.LINE_AA)
+                else:
+                    first_run_hint_shown = True
+            else:
+                first_run_hint_shown = True
 
         # Help overlay (on top of everything)
         if show_help:

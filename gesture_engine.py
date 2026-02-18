@@ -147,8 +147,9 @@ class GestureEngine:
         # Forward tap event
         self._tap_event = is_tap
 
-        # ── Palm rejection ──
+        # ── Palm rejection (Apple VR-style strict filtering) ──
         if config.PALM_REJECT_ENABLED and not palm_facing:
+            # Force IDLE when palm faces away - prevents accidental gestures
             raw = Action.IDLE
         elif mode == InteractionMode.GESTURE:
             raw = self._gesture_mode(
@@ -181,8 +182,11 @@ class GestureEngine:
                 needed += config.GESTURE_HYSTERESIS_FRAMES
 
         # Stability gating: if hand is very jittery, increase required frames
-        if stability < 0.3:
-            needed += 2
+        # Apple VR-style: more aggressive filtering for jittery hands
+        if stability < 0.25:
+            needed += 3
+        elif stability < 0.4:
+            needed += 1
 
         if self._frames >= needed:
             if self._confirmed != self._pending:
@@ -337,20 +341,25 @@ class GestureEngine:
         thumb, index, mid, ring, pinky = fingers
 
         # ── 1) Pinch-and-drag → DRAW ──
-        if is_dragging and not ring and not pinky:
-            # But if middle also up + ML says Victory → LASER instead
-            if mid and mg in _PEACE_LABELS and mc > 0.5:
+        if is_dragging:
+            # Only override to LASER if middle finger clearly extended
+            # with strong ML confidence — prevents false LASER during draw
+            if mid and not ring and not pinky and mg in _PEACE_LABELS and mc > 0.65:
                 return Action.LASER
             return Action.DRAW
 
         # ── 2) Pinch hold → DRAW ──
-        if is_holding and not ring and not pinky:
-            if mid and mg in _PEACE_LABELS and mc > 0.5:
+        if is_holding:
+            if mid and not ring and not pinky and mg in _PEACE_LABELS and mc > 0.65:
                 return Action.LASER
             return Action.DRAW
 
-        # ── 3) Pinch just entered → DRAW ──
-        if is_pinched and index and not ring and not pinky:
+        # ── 3) Pinch just entered → DRAW (low latency) ──
+        if is_pinched:
+            return Action.DRAW
+
+        # ── 3b) Strong pinch strength → DRAW (catches early pinch) ──
+        if pinch_str > 0.80 and index and not ring and not pinky:
             return Action.DRAW
 
         # ── 4) Tap → SELECT ──
@@ -367,16 +376,16 @@ class GestureEngine:
             return Action.PLACE
 
         # ── 7) ML: Fist → IDLE ──
-        if mg in _FIST_LABELS and mc > 0.50:
+        if mg in _FIST_LABELS and mc > 0.55:
             return Action.IDLE
 
-        # ── 8) ML: Open_Palm → ERASE ──
-        if mg in _PALM_LABELS and mc > 0.50:
+        # ── 8) ML: Open_Palm → ERASE (higher threshold + stability check to prevent accidental erase) ──
+        if mg in _PALM_LABELS and mc > 0.65 and stability > 0.4:
             return Action.ERASE
 
-        # ── 9) Curl-based erase: all fingers extended ──
+        # ── 9) Curl-based erase: ALL 5 fingers clearly extended + stability check ──
         total = sum(fingers)
-        if total >= 4 and index and mid and ring:
+        if total == 5 and index and mid and ring and pinky and stability > 0.35:
             return Action.ERASE
 
         # ── 10) ML: Victory → LASER ──

@@ -63,15 +63,15 @@ OEF_SPEED_FAST      = 40.0     # px/frame above = "fast"
 
 
 # ============================================================
-# Gesture Thresholds
+# Gesture Thresholds  (Apple VR-level precision)
 # ============================================================
-PINCH_THRESHOLD         = 38      # thumb-index < this → SELECT
-PLACE_THRESHOLD         = 45      # thumb-middle < this → PLACE
-DRAW_THUMB_INDEX_MIN    = 30      # marker-hold band low
-DRAW_THUMB_INDEX_MAX    = 220     # marker-hold band high
-GESTURE_DEBOUNCE_DRAW   = 2       # frames to confirm DRAW
-GESTURE_DEBOUNCE_OTHER  = 3       # frames for other gestures
-TOOLBAR_SELECT_COOLDOWN = 18      # frames between toolbar selections
+PINCH_THRESHOLD         = 35      # thumb-index < this → SELECT (tighter for faster response)
+PLACE_THRESHOLD         = 42      # thumb-middle < this → PLACE (optimized for natural gesture)
+DRAW_THUMB_INDEX_MIN    = 28      # marker-hold band low (tighter for precision)
+DRAW_THUMB_INDEX_MAX    = 200     # marker-hold band high (reduced for better control)
+GESTURE_DEBOUNCE_DRAW   = 1       # frames to confirm DRAW (instant for Apple VR feel)
+GESTURE_DEBOUNCE_OTHER  = 2       # frames for other gestures (faster transitions)
+TOOLBAR_SELECT_COOLDOWN = 12      # frames between toolbar selections (reduced for rapid interaction)
 
 # ML Gesture Recognizer confidence floor (per-gesture fine-tuning in gesture_engine.py)
 ML_GESTURE_MIN_CONFIDENCE = 0.50
@@ -81,24 +81,25 @@ ML_GESTURE_MIN_CONFIDENCE = 0.50
 # Pinch State Machine  (Apple Vision Pro style)
 # ============================================================
 # Pinch detection uses 3D-aware distance + angle between thumb & index
-PINCH_ENTER_DISTANCE     = 35.0    # px: thumb-index < this → pinch starts
-PINCH_EXIT_DISTANCE      = 55.0    # px: thumb-index > this → pinch ends (hysteresis)
-PINCH_3D_WEIGHT          = 0.3     # blend weight for z-axis in pinch distance
+# Optimized for Apple VR-level responsiveness and natural feel
+PINCH_ENTER_DISTANCE     = 32.0    # px: thumb-index < this → pinch starts (tighter for faster response)
+PINCH_EXIT_DISTANCE      = 50.0    # px: thumb-index > this → pinch ends (hysteresis - reduced for snappier feel)
+PINCH_3D_WEIGHT          = 0.35    # blend weight for z-axis in pinch distance (increased for better depth awareness)
 
-# Tap detection: quick pinch + release
-TAP_MAX_FRAMES           = 12      # max frames pinch held to count as tap
-TAP_COOLDOWN_FRAMES      = 8       # frames to wait before next tap registers
-TAP_MAX_MOVEMENT         = 25.0    # max px movement during tap (reject if hand moved too much)
+# Tap detection: quick pinch + release (Apple VR-style instant response)
+TAP_MAX_FRAMES           = 10      # max frames pinch held to count as tap (faster for instant feel)
+TAP_COOLDOWN_FRAMES      = 6       # frames to wait before next tap registers (reduced for rapid interactions)
+TAP_MAX_MOVEMENT         = 20.0    # max px movement during tap (tighter for more precise taps)
 
-# Pinch-and-drag: sustained pinch
-PINCH_HOLD_MIN_FRAMES    = 5       # frames of sustained pinch before drag starts
-PINCH_DRAG_DEAD_ZONE     = 4.0     # px movement threshold to begin dragging
+# Pinch-and-drag: sustained pinch (optimized for natural drawing)
+PINCH_HOLD_MIN_FRAMES    = 3       # frames of sustained pinch before drag starts (faster start for low latency)
+PINCH_DRAG_DEAD_ZONE     = 3.0     # px movement threshold to begin dragging (reduced for immediate response)
 
-# Hand stability
-STABILITY_WINDOW         = 8       # frames to measure hand jitter
-STABILITY_JITTER_LOW     = 2.0     # px: below = very stable
-STABILITY_JITTER_HIGH    = 15.0    # px: above = unstable
-STABILITY_GATE_THRESHOLD = 20.0    # px jitter: above this, ignore gesture changes
+# Hand stability (Apple VR-level jitter rejection)
+STABILITY_WINDOW         = 6       # frames to measure hand jitter (faster response)
+STABILITY_JITTER_LOW     = 1.5     # px: below = very stable (tighter threshold)
+STABILITY_JITTER_HIGH    = 12.0    # px: above = unstable (reduced for better filtering)
+STABILITY_GATE_THRESHOLD = 18.0    # px jitter: above this, ignore gesture changes (tighter for precision)
 
 # Palm rejection
 PALM_REJECT_ENABLED      = True    # ignore gestures when palm faces away
@@ -179,21 +180,21 @@ DOC_TITLE_TEXT     = (200, 200, 215)
 
 
 # ============================================================
-# Toolbar  (VR glass theme)
+# Toolbar  (VR glass theme - Apple VR enhanced)
 # ============================================================
-TOOLBAR_HEIGHT        = 68
-TOOLBAR_MARGIN        = 8
-TOOLBAR_CORNER_RADIUS = 16
-TOOLBAR_BG            = (22, 22, 28)
-TOOLBAR_BG_ALPHA      = 0.82
-TOOLBAR_HOVER         = (48, 48, 58)
-TOOLBAR_ACTIVE_BG     = (50, 42, 32)
-TOOLBAR_ACCENT        = (255, 180, 50)
-TOOLBAR_TEXT           = (200, 200, 210)
-TOOLBAR_TEXT_DIM       = (115, 115, 125)
-TOOLBAR_SEPARATOR      = (55, 55, 65)
-TOOLBAR_ICON           = (190, 190, 200)
-TOOLBAR_ICON_ACTIVE    = (255, 200, 80)
+TOOLBAR_HEIGHT        = 72          # slightly taller for better touch targets
+TOOLBAR_MARGIN        = 10          # increased margin for cleaner look
+TOOLBAR_CORNER_RADIUS = 18          # larger radius for modern feel
+TOOLBAR_BG            = (18, 18, 24)  # darker for better contrast
+TOOLBAR_BG_ALPHA      = 0.88        # more opaque for clarity
+TOOLBAR_HOVER         = (55, 55, 65)  # brighter hover for better feedback
+TOOLBAR_ACTIVE_BG     = (60, 50, 38)   # enhanced active state
+TOOLBAR_ACCENT        = (255, 195, 60)  # brighter accent
+TOOLBAR_TEXT           = (220, 220, 230)  # brighter text
+TOOLBAR_TEXT_DIM       = (130, 130, 140)  # improved dim text
+TOOLBAR_SEPARATOR      = (60, 60, 70)     # better visibility
+TOOLBAR_ICON           = (200, 200, 210)  # brighter icons
+TOOLBAR_ICON_ACTIVE    = (255, 210, 90)   # enhanced active icon
 
 MODE_MANUAL_COLOR  = (80, 200, 120)
 MODE_GESTURE_COLOR = (255, 140, 60)
@@ -202,17 +203,17 @@ MODE_GESTURE_COLOR = (255, 140, 60)
 # ============================================================
 # Cursor & Effects
 # ============================================================
-CURSOR_DRAW   = (255, 200, 80)
-CURSOR_IDLE   = (170, 170, 180)
-CURSOR_ERASE  = (100, 100, 255)
-CURSOR_SELECT = (80, 220, 255)
-CURSOR_PLACE  = (120, 255, 200)
-CURSOR_LASER  = (80, 80, 255)
-TRAIL_LENGTH  = 12
+CURSOR_DRAW   = (255, 210, 90)   # brighter for better visibility
+CURSOR_IDLE   = (180, 180, 195)  # improved contrast
+CURSOR_ERASE  = (120, 120, 255)  # more vibrant
+CURSOR_SELECT = (100, 230, 255)  # brighter cyan
+CURSOR_PLACE  = (140, 255, 220)  # enhanced green
+CURSOR_LASER  = (100, 100, 255)  # brighter red
+TRAIL_LENGTH  = 15               # longer trail for smoother feel
 
-# Presence ring — VR-style glow circle around the active point
-PRESENCE_RING_RADIUS  = 28
-PRESENCE_RING_ALPHA   = 0.22
+# Presence ring — VR-style glow circle around the active point (Apple VR enhanced)
+PRESENCE_RING_RADIUS  = 32          # slightly larger for better visibility
+PRESENCE_RING_ALPHA   = 0.28        # increased opacity for clearer feedback
 
 
 # ============================================================
@@ -243,9 +244,9 @@ GRID_DOT_RADIUS = 1
 
 
 # ============================================================
-# Gesture Hysteresis  (prevents flickering)
+# Gesture Hysteresis  (prevents flickering - Apple VR optimized)
 # ============================================================
-GESTURE_HYSTERESIS_FRAMES = 2    # extra frames needed to LEAVE confirmed action
+GESTURE_HYSTERESIS_FRAMES = 1    # extra frames needed to LEAVE confirmed action (reduced for snappier feel)
 
 
 # ============================================================
@@ -257,10 +258,10 @@ TAPER_MIN_FACTOR = 0.15     # minimum thickness factor at taper tip
 
 
 # ============================================================
-# Presence Ring Animation
+# Presence Ring Animation  (Apple VR-style smooth pulsing)
 # ============================================================
-PRESENCE_PULSE_SPEED  = 3.5     # Hz
-PRESENCE_PULSE_AMOUNT = 0.25    # radius variation ±%
+PRESENCE_PULSE_SPEED  = 4.0     # Hz (slightly faster for more responsive feel)
+PRESENCE_PULSE_AMOUNT = 0.20    # radius variation ±% (reduced for subtlety)
 
 
 # ============================================================
@@ -292,9 +293,9 @@ VELOCITY_SMOOTHING      = 0.35      # EMA alpha for hand velocity
 SWIPE_SPEED_THRESHOLD   = 180.0     # px/frame to trigger swipe
 PINCH_OPEN_DISTANCE     = 120.0     # distance where pinch_strength = 0
 
-# Per-finger curl thresholds (0=straight, 1=curled)
-CURL_EXTENDED_BELOW     = 0.35      # finger is "extended" if curl < this
-CURL_CURLED_ABOVE       = 0.60      # finger is "curled" if curl > this
+# Per-finger curl thresholds (0=straight, 1=curled) - Apple VR precision
+CURL_EXTENDED_BELOW     = 0.30      # finger is "extended" if curl < this (tighter for better detection)
+CURL_CURLED_ABOVE       = 0.65      # finger is "curled" if curl > this (adjusted for natural hand positions)
 
 
 # ============================================================
