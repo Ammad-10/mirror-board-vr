@@ -115,7 +115,7 @@ A **premium gesture-controlled virtual whiteboard** that turns your webcam into 
 
 ```bash
 # Clone the repository
-git clone https://github.com/YOUR_USERNAME/mirror-board-vr.git
+git clone https://github.com/Ammad-10/mirror-board-vr.git
 cd mirror-board-vr
 
 # Create virtual environment
