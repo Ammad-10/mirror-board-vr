@@ -16,6 +16,7 @@ Features
   * 10-colour palette, 5 brush sizes
   * Unlimited undo/redo, clear, save-to-PNG
   * Mirror (camera overlay) / Whiteboard (with dot grid) display modes
+  * Mouse interaction: draw, erase, toolbar, portal, document drag
   * Glass-morphism VR toolbar
   * Animated presence ring with pulse effect
   * Gesture confidence indicator bar
@@ -41,6 +42,13 @@ Keyboard
   Ctrl+Z    Undo
   Ctrl+Y    Redo
   Q / Esc   Quit
+
+Mouse
+-----
+  Left drag       Draw with active tool (pen/eraser/highlighter)
+  Left click      Select toolbar buttons, portal items
+  Left drag doc   Move a document
+  Right drag      Erase strokes
 """
 
 from __future__ import annotations
@@ -62,6 +70,54 @@ from canvas_engine import CanvasEngine
 from document_manager import DocumentManager, open_file_dialog
 from ui_overlay import Toolbar, rounded_rect
 from vr_file_portal import VRFilePortal
+
+
+# ============================================================
+# Mouse state
+# ============================================================
+
+class MouseState:
+    """Tracks mouse position and button state via OpenCV callback."""
+
+    def __init__(self):
+        self.pos: tuple[int, int] | None = None
+        self.left_down = False
+        self.right_down = False
+        self._left_clicked = False   # edge-triggered: True for ONE frame
+        self._right_clicked = False
+        self._prev_left = False
+        self._prev_right = False
+
+    def callback(self, event, x, y, flags, param):
+        self.pos = (x, y)
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self.left_down = True
+        elif event == cv2.EVENT_LBUTTONUP:
+            self.left_down = False
+        elif event == cv2.EVENT_RBUTTONDOWN:
+            self.right_down = True
+        elif event == cv2.EVENT_RBUTTONUP:
+            self.right_down = False
+        elif event == cv2.EVENT_MOUSEMOVE:
+            # Update held state from flags (handles missed up events)
+            self.left_down = bool(flags & cv2.EVENT_FLAG_LBUTTON)
+            self.right_down = bool(flags & cv2.EVENT_FLAG_RBUTTON)
+
+    def tick(self):
+        """Call once per frame BEFORE reading clicked states."""
+        self._left_clicked = self.left_down and not self._prev_left
+        self._right_clicked = self.right_down and not self._prev_right
+        self._prev_left = self.left_down
+        self._prev_right = self.right_down
+
+    @property
+    def left_clicked(self) -> bool:
+        """True only on the frame when left button was first pressed."""
+        return self._left_clicked
+
+    @property
+    def right_clicked(self) -> bool:
+        return self._right_clicked
 
 
 # ============================================================
@@ -538,6 +594,27 @@ def draw_help_overlay(frame, w, h):
                     font, 0.38, txc, 1, cv2.LINE_AA)
         y2 += lh
 
+    # Mouse section
+    y2 += 12
+    cv2.putText(frame, "MOUSE", (col2_x, y2), font, 0.55, sc, 1, cv2.LINE_AA)
+    y2 += 28
+
+    mouse_info = [
+        ("Left drag", "Draw with active tool"),
+        ("Left click", "Select toolbar / portal buttons"),
+        ("Left drag doc", "Move document"),
+        ("Right drag", "Erase strokes"),
+    ]
+    for key, desc in mouse_info:
+        (kw, _), _ = cv2.getTextSize(key, font, 0.38, 1)
+        rounded_rect(frame, (col2_x + 4, y2 - 14), (col2_x + kw + 16, y2 + 4),
+                      (35, 35, 45), -1, 4)
+        cv2.putText(frame, key, (col2_x + 10, y2),
+                    font, 0.38, kc, 1, cv2.LINE_AA)
+        cv2.putText(frame, desc, (col2_x + kw + 28, y2),
+                    font, 0.38, txc, 1, cv2.LINE_AA)
+        y2 += lh
+
     # Footer
     footer = "Press ? or F1 to close"
     (fw, _), _ = cv2.getTextSize(footer, font, 0.38, 1)
@@ -816,7 +893,11 @@ def main():
     text_mgr  = TextManager()
     portal    = VRFilePortal(w, h)
 
+    mouse = MouseState()
+
     drawing    = False
+    mouse_drawing = False      # True while drawing with mouse drag
+    mouse_placing = False      # True while dragging a document with mouse
     placing    = False
     show_hand  = config.SHOW_HAND
     show_debug = False
@@ -827,6 +908,10 @@ def main():
 
     show_startup_banner()
     app_start = time.perf_counter()
+
+    # -- Create window and register mouse callback --
+    cv2.namedWindow(config.WINDOW_NAME, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(config.WINDOW_NAME, mouse.callback)
 
     print(f"[Mirror Board VR] Mode: {toolbar.interaction_mode.name}")
     print("[Mirror Board VR] Tab=mode  M=display  L=load  T=text  "
@@ -841,6 +926,9 @@ def main():
         frame = cv2.flip(frame, 1)
         cur_fps = fps.tick()
         t_now = time.perf_counter() - app_start  # for animations
+
+        # -- Mouse state update --
+        mouse.tick()
 
         # -- Hand tracking --
         found = tracker.process(frame)
@@ -900,6 +988,14 @@ def main():
             # over SELECT when thumb touches index, so action==SELECT
             # would never fire inside the portal.
             p_pinch = found and tracker.pinch_strength() > 0.85
+
+            # Mouse overrides: position + left-click acts as cursor+pinch
+            if mouse.pos is not None:
+                p_cursor = mouse.pos if p_cursor is None else p_cursor
+            if mouse.left_clicked:
+                p_cursor = mouse.pos
+                p_pinch = True
+
             portal.update(p_cursor, p_pinch, t_now)
 
             result = portal.get_result()
@@ -918,15 +1014,32 @@ def main():
             if placing:
                 doc_mgr.release()
                 placing = False
+            if mouse_drawing:
+                canvas.end_stroke()
+                mouse_drawing = False
+            if mouse_placing:
+                doc_mgr.release()
+                mouse_placing = False
 
         # -- Toolbar interaction (skip if help or portal showing) --
         elif not show_help:
             hover_tip = idx_tip if action in (
                 Action.CURSOR, Action.SELECT, Action.IDLE) else None
+            # Mouse hover: use mouse pos for toolbar hover when no hand
+            mouse_in_tb = False
+            if mouse.pos is not None:
+                if hover_tip is None:
+                    hover_tip = mouse.pos
+                mouse_in_tb = toolbar.in_toolbar(mouse.pos[1])
             toolbar.update_hover(hover_tip)
             in_tb = idx_tip is not None and toolbar.in_toolbar(idx_tip[1])
+            in_tb = in_tb or mouse_in_tb
 
-            if in_tb and action == Action.SELECT:
+            # Toolbar selection: hand SELECT or mouse click
+            tb_select = (in_tb and action == Action.SELECT) or \
+                        (mouse_in_tb and mouse.left_clicked)
+
+            if tb_select:
                 sel = toolbar.try_select()
                 if sel == "undo":
                     canvas.undo()
@@ -956,7 +1069,7 @@ def main():
             else:
                 toolbar.tick_cooldown()
 
-            # -- Canvas actions --
+            # -- Canvas actions (gesture) --
             if not in_tb:
                 # DRAW
                 if action == Action.DRAW and pen_point is not None:
@@ -1020,6 +1133,7 @@ def main():
                         drawing = False
                     if pen_point and action == Action.CURSOR:
                         trail.add(pen_point)
+
             else:
                 if drawing:
                     canvas.end_stroke()
@@ -1029,6 +1143,61 @@ def main():
             if action != Action.PLACE and placing:
                 doc_mgr.release()
                 placing = False
+
+            # -- Mouse canvas actions (independent of hand gestures) --
+            mouse_on_canvas = (mouse.pos is not None
+                               and not mouse_in_tb
+                               and not portal.is_visible)
+
+            # Mouse right-drag → erase
+            if mouse.right_down and mouse_on_canvas:
+                mx, my = mouse.pos
+                canvas.erase_at(mx, my)
+                if mouse_drawing:
+                    canvas.end_stroke()
+                    mouse_drawing = False
+                if mouse_placing:
+                    doc_mgr.release()
+                    mouse_placing = False
+
+            # Mouse left-drag → draw or place document
+            elif mouse.left_down and mouse_on_canvas:
+                mx, my = mouse.pos
+
+                # If click landed on a document, drag it
+                if mouse.left_clicked:
+                    if doc_mgr.grab(mx, my):
+                        mouse_placing = True
+
+                if mouse_placing:
+                    doc_mgr.move_grabbed(mx, my)
+                else:
+                    # Draw with active tool
+                    tool = toolbar.active_tool
+                    if tool == "laser":
+                        laser_tr.add((mx, my))
+                        trail.add((mx, my))
+                    else:
+                        is_eraser = tool == "eraser"
+                        is_hl = tool == "highlighter"
+                        if not mouse_drawing:
+                            canvas.begin_stroke(
+                                toolbar.active_color,
+                                toolbar.active_thickness,
+                                is_eraser=is_eraser,
+                                is_highlight=is_hl,
+                            )
+                            mouse_drawing = True
+                        canvas.add_point(mx, my)
+                        trail.add((mx, my))
+            else:
+                # Mouse released
+                if mouse_drawing:
+                    canvas.end_stroke()
+                    mouse_drawing = False
+                if mouse_placing:
+                    doc_mgr.release()
+                    mouse_placing = False
         else:
             # Help is showing -- pause gesture actions
             toolbar.update_hover(None)
@@ -1038,6 +1207,12 @@ def main():
             if placing:
                 doc_mgr.release()
                 placing = False
+            if mouse_drawing:
+                canvas.end_stroke()
+                mouse_drawing = False
+            if mouse_placing:
+                doc_mgr.release()
+                mouse_placing = False
 
         # -- Compose output --
         if toolbar.mirror_mode:
@@ -1092,6 +1267,18 @@ def main():
             place_pt if action == Action.PLACE else idx_tip
         )
         draw_cursor(output, cursor_pos, action, toolbar)
+
+        # Mouse cursor indicator (when no hand detected)
+        if not found and mouse.pos is not None:
+            mx, my = mouse.pos
+            mc = (200, 200, 200)
+            if mouse.left_down:
+                mc = config.CURSOR_DRAW
+            elif mouse.right_down:
+                mc = (80, 80, 255)
+            cv2.circle(output, (mx, my), 8, mc, 1, cv2.LINE_AA)
+            cv2.line(output, (mx - 12, my), (mx + 12, my), mc, 1, cv2.LINE_AA)
+            cv2.line(output, (mx, my - 12), (mx, my + 12), mc, 1, cv2.LINE_AA)
 
         # Toolbar
         toolbar.render(output)
