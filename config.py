@@ -21,7 +21,7 @@ class InteractionMode(Enum):
     GESTURE = auto()
 
 
-DEFAULT_INTERACTION_MODE = InteractionMode.MANUAL
+DEFAULT_INTERACTION_MODE = InteractionMode.GESTURE
 
 
 # ============================================================

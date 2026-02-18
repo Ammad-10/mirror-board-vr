@@ -38,3 +38,6 @@ saves/
 
 # Logs
 *.log
+
+# Cursor IDE
+.cursor/

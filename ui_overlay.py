@@ -233,7 +233,7 @@ class Toolbar:
             return b
 
         # 1) Mode toggle
-        self._mode_btn = add(54, action="interaction_mode", tooltip="Manual")
+        self._mode_btn = add(54, action="interaction_mode", tooltip="Gesture")
         self._mode_btn.is_active = True
         x += 6
 
